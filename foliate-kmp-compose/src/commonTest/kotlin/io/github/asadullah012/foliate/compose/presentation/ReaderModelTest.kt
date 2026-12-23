@@ -212,6 +212,56 @@ class ReaderModelTest {
     }
 
     @Test
+    fun `switching immediately saves the old book including a real zero position`() = runTest(testDispatcher) {
+        val storage = InMemoryEpubReaderStorage()
+        val model = ReaderModel(storage, testClock)
+        model.onEvent(ReaderEvent.Init("A", "a.epub"))
+        advanceUntilIdle()
+        model.onEvent(ReaderEvent.LocationUpdated("start", 0f, null, 0, 1))
+        model.onEvent(ReaderEvent.UpdateProgress(0f))
+        model.onEvent(ReaderEvent.Init("B", "b.epub"))
+        advanceUntilIdle()
+        assertEquals(EpubProgress(0f, "start"), storage.getProgress("A"))
+        assertNull(storage.getProgress("B"))
+    }
+
+    @Test
+    fun `failed loads cannot overwrite unread progress on exit`() = runTest(testDispatcher) {
+        val delegate = InMemoryEpubReaderStorage()
+        delegate.saveProgress("A", 0.7f, "saved")
+        val storage = object : EpubReaderStorage by delegate {
+            override suspend fun getProgress(bookId: String): EpubProgress? = error("offline")
+        }
+        val model = ReaderModel(storage, testClock)
+        model.onEvent(ReaderEvent.Init("A", "a.epub"))
+        advanceUntilIdle()
+        assertNotNull(model.state.value.errorMessage)
+        model.onEvent(ReaderEvent.OnNavigateBack)
+        advanceUntilIdle()
+        assertEquals("saved", delegate.getProgress("A")?.cfi)
+    }
+
+    @Test
+    fun `exit waits for an earlier write and saves the newest snapshot last`() = runTest(testDispatcher) {
+        val delegate = InMemoryEpubReaderStorage()
+        val storage = object : EpubReaderStorage by delegate {
+            override suspend fun saveProgress(bookId: String, fraction: Float, cfi: String) {
+                if (fraction == 0.1f) kotlinx.coroutines.delay(500)
+                delegate.saveProgress(bookId, fraction, cfi)
+            }
+        }
+        val model = ReaderModel(storage, testClock)
+        model.onEvent(ReaderEvent.Init("A", "a.epub"))
+        advanceUntilIdle()
+        model.onEvent(ReaderEvent.UpdateProgress(0.1f))
+        advanceTimeBy(2_050)
+        model.onEvent(ReaderEvent.UpdateProgress(0.8f))
+        model.onEvent(ReaderEvent.OnNavigateBack)
+        advanceUntilIdle()
+        assertEquals(0.8f, delegate.getProgress("A")?.fraction)
+    }
+
+    @Test
     fun `navigate back writes the progress that still waits`() = runTest(testDispatcher) {
         val storage = InMemoryEpubReaderStorage()
         val model = ReaderModel(storage, testClock)

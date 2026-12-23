@@ -25,9 +25,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -41,6 +44,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.asadullah012.foliate.EpubReaderController
@@ -61,7 +67,7 @@ import io.github.asadullah012.foliate.compose.ui.components.ReaderSearchDialog
 import io.github.asadullah012.foliate.compose.ui.components.ReaderSelectionToolbar
 import io.github.asadullah012.foliate.compose.ui.components.ReaderTocDrawer
 import io.github.asadullah012.foliate.compose.ui.components.ReaderTopBar
-import kotlin.time.Clock
+import kotlinx.coroutines.launch
 
 /**
  * Turnkey, predesigned EPUB reader screen.
@@ -86,7 +92,19 @@ public fun ReaderScreen(
     availableFonts: List<EpubFontOption> = EpubFontOption.DEFAULT_FONTS
 ) {
     val state by readerModel.state.collectAsStateWithLifecycle()
-    BindReaderEffects(readerModel, onNavigateBack, onOpenExternal, onBrightnessChange)
+    val messages = remember { SnackbarHostState() }
+    BindReaderEffects(readerModel, onNavigateBack, onOpenExternal, onBrightnessChange, messages)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, readerModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) readerModel.onReaderStopped()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            readerModel.onReaderStopped()
+        }
+    }
 
     LaunchedEffect(filePath, bookId, readerModel) {
         readerModel.onEvent(
@@ -120,6 +138,7 @@ public fun ReaderScreen(
                     ReaderMainLayout(state, controller, readerModel, availableFonts)
                 }
             }
+            SnackbarHost(messages, modifier = Modifier.align(Alignment.BottomCenter))
         }
     }
 }
@@ -164,8 +183,14 @@ private fun BindControllerState(
         if (isReady) initialFraction?.let(controller::goToFraction)
     }
 
+    // Render only successfully persisted changes.
+    var rendered by remember(controller, isReady) { mutableStateOf(emptyMap<String, EpubAnnotation>()) }
     LaunchedEffect(isReady, state.annotations) {
-        if (isReady) state.annotations.forEach { controller.addAnnotation(it) }
+        if (!isReady) return@LaunchedEffect
+        val next = state.annotations.associateBy { it.cfi }
+        (rendered.keys - next.keys).forEach(controller::deleteAnnotation)
+        next.values.filter { rendered[it.cfi] != it }.forEach(controller::addAnnotation)
+        rendered = next
     }
 
     LaunchedEffect(location, isReady) {
@@ -203,15 +228,19 @@ private fun BindReaderEffects(
     model: ReaderModel,
     onNavigateBack: () -> Unit,
     onOpenExternal: ((String) -> Unit)?,
-    onBrightnessChange: ((Float) -> Unit)?
+    onBrightnessChange: ((Float) -> Unit)?,
+    messages: SnackbarHostState
 ) {
+    val navigateBack by rememberUpdatedState(onNavigateBack)
+    val openExternal by rememberUpdatedState(onOpenExternal)
+    val changeBrightness by rememberUpdatedState(onBrightnessChange)
     LaunchedEffect(model) {
         model.effects.collect { effect ->
             when (effect) {
-                is ReaderEffect.OnNavigateBack -> onNavigateBack()
-                is ReaderEffect.OpenExternalReader -> onOpenExternal?.invoke(effect.filePath)
-                is ReaderEffect.ApplyWindowBrightness -> onBrightnessChange?.invoke(effect.brightness)
-                is ReaderEffect.ShowMessage -> Unit
+                is ReaderEffect.OnNavigateBack -> navigateBack()
+                is ReaderEffect.OpenExternalReader -> openExternal?.invoke(effect.filePath)
+                is ReaderEffect.ApplyWindowBrightness -> changeBrightness?.invoke(effect.brightness)
+                is ReaderEffect.ShowMessage -> launch { messages.showSnackbar(effect.message) }
             }
         }
     }
@@ -413,7 +442,6 @@ private fun ReaderModals(
         ReaderAnnotationDialog(
             annotation = annotation,
             onDelete = { cfi ->
-                controller.deleteAnnotation(cfi)
                 model.onEvent(ReaderEvent.DeleteHighlight(cfi))
             },
             onDismissRequest = { model.onEvent(ReaderEvent.DismissAnnotationDetail) }
@@ -436,15 +464,6 @@ private fun ReaderSelectionArea(
             onHighlight = { color ->
                 val sel = state.textSelection
                 if (sel != null && sel.cfi.isNotBlank()) {
-                    val now = Clock.System.now().toEpochMilliseconds()
-                    val annotation = EpubAnnotation(
-                        id = "$now",
-                        cfi = sel.cfi,
-                        text = sel.text,
-                        color = color,
-                        timestamp = now
-                    )
-                    controller.addAnnotation(annotation)
                     model.onEvent(ReaderEvent.AddHighlight(color))
                     controller.clearSelection()
                 }

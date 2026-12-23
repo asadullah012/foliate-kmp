@@ -53,6 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.asadullah012.foliate.compose.presentation.ReaderEvent
+import io.github.asadullah012.foliate.compose.presentation.ReaderModel
 import io.github.asadullah012.foliate.compose.ui.ReaderScreen
 import io.github.asadullah012.foliate.sample.resources.Res
 import kotlin.coroutines.cancellation.CancellationException
@@ -107,8 +110,9 @@ public fun SampleApp() {
                 }
 
                 Screen.Reader -> {
+                    val readerModel = viewModel { ReaderModel() }
                     SampleBackHandler(enabled = true) {
-                        currentScreen = Screen.Home
+                        readerModel.onEvent(ReaderEvent.OnNavigateBack)
                     }
 
                     val path = bookFilePath
@@ -121,6 +125,7 @@ public fun SampleApp() {
                         }
                     } else if (path != null) {
                         ReaderScreen(
+                            readerModel = readerModel,
                             filePath = path,
                             bookTitle = "Alice's Adventures in Wonderland",
                             onNavigateBack = { currentScreen = Screen.Home }
