@@ -9,6 +9,8 @@ import io.github.asadullah012.foliate.model.EpubBookmark
 import io.github.asadullah012.foliate.model.EpubReaderConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
@@ -38,6 +40,13 @@ public open class ReaderModel(
     private val _effects = Channel<ReaderEffect>(Channel.BUFFERED)
     public val effects: Flow<ReaderEffect> = _effects.receiveAsFlow()
 
+    private data class Position(val bookId: String, val fraction: Float, val cfi: String)
+
+    private var pendingPosition: Position? = null
+    private val progressLock = Mutex()
+    private val mutationLock = Mutex()
+    private var session = 0L
+    private var exiting = false
     private var initialization: Job? = null
     private var brightnessDismissJob: Job? = null
     private var progressSaveJob: Job? = null
@@ -46,10 +55,7 @@ public open class ReaderModel(
     public fun onEvent(event: ReaderEvent) {
         when (event) {
             is ReaderEvent.Init -> beginSession(event)
-            is ReaderEvent.OnNavigateBack -> viewModelScope.launch {
-                flushProgress()
-                _effects.send(ReaderEffect.OnNavigateBack)
-            }
+            is ReaderEvent.OnNavigateBack -> navigateBack()
             is ReaderEvent.ToggleControls -> handleToggleControls()
             is ReaderEvent.UpdateProgress -> handleUpdateProgress(event.progress)
             is ReaderEvent.LocationUpdated -> handleLocationUpdated(event)
@@ -67,13 +73,13 @@ public open class ReaderModel(
             is ReaderEvent.CloseSheet -> _state.update { it.copy(activeSheet = null) }
             is ReaderEvent.SearchQueryChanged -> _state.update { it.copy(searchQuery = event.query) }
             is ReaderEvent.SearchResultsLoaded -> _state.update { it.copy(searchResults = event.results, isSearching = false) }
-            is ReaderEvent.ToggleBookmark -> viewModelScope.launch { handleToggleBookmark() }
-            is ReaderEvent.DeleteBookmark -> viewModelScope.launch { handleDeleteBookmark(event.cfi) }
+            is ReaderEvent.ToggleBookmark -> mutateStorage { handleToggleBookmark(it) }
+            is ReaderEvent.DeleteBookmark -> mutateStorage { handleDeleteBookmark(event.cfi) }
             is ReaderEvent.AdjustBrightness -> handleAdjustBrightness(event.delta)
             is ReaderEvent.EndBrightness -> handleEndBrightness()
             is ReaderEvent.TextSelectionChanged -> _state.update { it.copy(textSelection = event.selection) }
-            is ReaderEvent.AddHighlight -> viewModelScope.launch { handleAddHighlight(event.color, event.note) }
-            is ReaderEvent.DeleteHighlight -> viewModelScope.launch { handleDeleteHighlight(event.cfi) }
+            is ReaderEvent.AddHighlight -> mutateStorage { handleAddHighlight(it, event.color, event.note) }
+            is ReaderEvent.DeleteHighlight -> mutateStorage { handleDeleteHighlight(event.cfi) }
             is ReaderEvent.ClearSelection -> _state.update { it.copy(textSelection = null) }
             is ReaderEvent.OnAnnotationClicked -> handleAnnotationClicked(event.cfi)
             is ReaderEvent.DismissAnnotationDetail -> _state.update { it.copy(selectedAnnotation = null) }
@@ -83,7 +89,19 @@ public open class ReaderModel(
         }
     }
 
+    private fun navigateBack() {
+        if (exiting) return
+        exiting = true
+        val owner = session
+        viewModelScope.launch {
+            flushProgress()
+            if (session == owner) _effects.send(ReaderEffect.OnNavigateBack)
+        }
+    }
+
     private fun beginSession(event: ReaderEvent.Init) {
+        session++
+        exiting = false
         initialization?.cancel()
         val previous = _state.value
         val sameBook = previous.bookId == event.bookId && previous.filePath == event.filePath
@@ -96,6 +114,7 @@ public open class ReaderModel(
             brightness = previous.brightness
         )
         initialization = viewModelScope.launch {
+            flushProgress()
             try {
                 restore(event, previous.takeIf { sameBook })
             } catch (cancelled: CancellationException) {
@@ -153,7 +172,10 @@ public open class ReaderModel(
      * minutes without a pause would write nothing.
      */
     private fun handleUpdateProgress(progress: Float) {
+        val state = _state.value
+        if (!progress.isFinite() || state.isLoading || state.errorMessage != null || state.bookId.isBlank()) return
         val clamped = progress.coerceIn(0f, 1f)
+        pendingPosition = Position(state.bookId, clamped, state.currentCfi.orEmpty())
         _state.update { it.copy(progressFraction = clamped) }
 
         progressSaveJob?.cancel()
@@ -189,13 +211,47 @@ public open class ReaderModel(
         progressSaveJob = null
         progressCeilingJob?.cancel()
         progressCeilingJob = null
-        runCatching { saveProgressNow() }
+        saveProgressNow(drain = true)
     }
 
-    private suspend fun saveProgressNow() {
+    internal fun onReaderStopped() {
+        viewModelScope.launch { flushProgress() }
+    }
+
+    private suspend fun saveProgressNow(drain: Boolean = false) {
+        progressLock.withLock {
+            do {
+                val position = pendingPosition ?: return
+                try {
+                    storage.saveProgress(position.bookId, position.fraction, position.cfi)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    _effects.trySend(ReaderEffect.ShowMessage("Could not save your reading position."))
+                    return
+                }
+                // A relocation can arrive while the storage implementation suspends.
+                if (pendingPosition === position) pendingPosition = null
+            } while (drain)
+        }
+    }
+
+    private fun mutateStorage(change: suspend (ReaderState) -> Unit) {
+        // Snapshot before dispatch. Selection and page can change while a write waits.
         val snapshot = _state.value
-        if (snapshot.bookId.isEmpty()) return
-        storage.saveProgress(snapshot.bookId, snapshot.progressFraction, snapshot.currentCfi ?: "")
+        val owner = session
+        viewModelScope.launch {
+            mutationLock.withLock {
+                if (session != owner) return@withLock
+                try {
+                    change(snapshot)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (session == owner) _effects.send(ReaderEffect.ShowMessage("Could not save this change."))
+                }
+            }
+        }
     }
 
     private fun handleLocationUpdated(event: ReaderEvent.LocationUpdated) {
@@ -223,8 +279,8 @@ public open class ReaderModel(
         _state.update { it.copy(readerConfig = it.readerConfig.copy(fontSize = newSize)) }
     }
 
-    private suspend fun handleToggleBookmark() {
-        val cfi = _state.value.currentCfi ?: return
+    private suspend fun handleToggleBookmark(snapshot: ReaderState) {
+        val cfi = snapshot.currentCfi?.takeIf { it.isNotBlank() } ?: return
         val currentBookmarks = _state.value.bookmarks
         val existing = currentBookmarks.find { it.cfi == cfi }
 
@@ -233,24 +289,28 @@ public open class ReaderModel(
             return
         }
 
-        val title = _state.value.currentChapterTitle ?: "Section ${_state.value.currentSectionIndex + 1}"
+        val title = snapshot.currentChapterTitle ?: "Section ${snapshot.currentSectionIndex + 1}"
         val bookmark = EpubBookmark(
             cfi = cfi,
             title = title,
             timestamp = clock.now().toEpochMilliseconds(),
-            progressFraction = _state.value.progressFraction
+            progressFraction = snapshot.progressFraction
         )
+        val owner = session
         storage.saveBookmark(_state.value.bookId, bookmark)
+        if (owner != session) return
         _state.update {
             it.copy(
                 bookmarks = currentBookmarks + bookmark,
-                isBookmarked = true
+                isBookmarked = it.currentCfi == cfi || it.isBookmarked
             )
         }
     }
 
     private suspend fun handleDeleteBookmark(cfi: String) {
+        val owner = session
         storage.deleteBookmark(_state.value.bookId, cfi)
+        if (owner != session) return
         _state.update {
             val updated = it.bookmarks.filterNot { b -> b.cfi == cfi }
             it.copy(
@@ -283,8 +343,8 @@ public open class ReaderModel(
         }
     }
 
-    private suspend fun handleAddHighlight(color: String, note: String?) {
-        val sel = _state.value.textSelection ?: return
+    private suspend fun handleAddHighlight(snapshot: ReaderState, color: String, note: String?) {
+        val sel = snapshot.textSelection ?: return
         if (sel.cfi.isBlank()) return
 
         val now = clock.now().toEpochMilliseconds()
@@ -296,17 +356,21 @@ public open class ReaderModel(
             note = note,
             timestamp = now
         )
+        val owner = session
         storage.saveAnnotation(_state.value.bookId, annotation)
+        if (owner != session) return
         _state.update {
             it.copy(
                 annotations = it.annotations.filterNot { a -> a.cfi == annotation.cfi } + annotation,
-                textSelection = null
+                textSelection = it.textSelection?.takeUnless { selection -> selection == sel }
             )
         }
     }
 
     private suspend fun handleDeleteHighlight(cfi: String) {
+        val owner = session
         storage.deleteAnnotation(_state.value.bookId, cfi)
+        if (owner != session) return
         _state.update {
             it.copy(
                 annotations = it.annotations.filterNot { a -> a.cfi == cfi },
