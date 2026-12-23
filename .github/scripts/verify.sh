@@ -24,3 +24,4 @@ repo=$(mktemp -d)
 python3 .github/scripts/check-results.py
 ./gradlew publishToMavenLocal "-Dmaven.repo.local=$repo"
 python3 .github/scripts/check-results.py "$repo" "$version"
+bash verification/consumer/verify.sh "$repo" "$version"
