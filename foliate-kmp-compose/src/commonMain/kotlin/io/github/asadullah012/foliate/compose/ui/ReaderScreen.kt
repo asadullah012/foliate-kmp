@@ -146,6 +146,18 @@ public fun ReaderScreen(
 @Composable
 private fun BindControllerEvents(controller: EpubReaderController, model: ReaderModel) {
     LaunchedEffect(controller) {
+        controller.errorMessage.collect { error ->
+            if (!error.isNullOrBlank()) {
+                // Bridge failures can include private paths and publication content.
+                val message = when (error) {
+                    "Update Android System WebView to open this book." -> error
+                    else -> "Could not open this book. Check that it is a readable EPUB and try again."
+                }
+                model.onEvent(ReaderEvent.OnError(message))
+            }
+        }
+    }
+    LaunchedEffect(controller) {
         controller.toggleControlsEvents.collect { model.onEvent(ReaderEvent.ToggleControls) }
     }
     LaunchedEffect(controller) {

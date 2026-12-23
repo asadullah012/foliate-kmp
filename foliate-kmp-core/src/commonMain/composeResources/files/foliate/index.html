@@ -568,7 +568,7 @@
                 } catch (err) {
                     console.error('[Foliate-HTML] Error opening book:', err);
                     loadingOverlay.classList.add('hidden')
-                    postToNative({ type: 'error', message: err.message || String(err) })
+                    postToNative({ type: 'error', message: 'Could not open EPUB.' })
                 }
             },
             nextPage() {
