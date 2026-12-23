@@ -29,8 +29,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -82,13 +86,9 @@ public fun ReaderScreen(
     availableFonts: List<EpubFontOption> = EpubFontOption.DEFAULT_FONTS
 ) {
     val state by readerModel.state.collectAsStateWithLifecycle()
-    val controller = remember { EpubReaderController() }
-
-    BindControllerEvents(controller, readerModel)
-    BindControllerState(controller, readerModel, onProgressChange)
     BindReaderEffects(readerModel, onNavigateBack, onOpenExternal, onBrightnessChange)
 
-    LaunchedEffect(filePath, bookId) {
+    LaunchedEffect(filePath, bookId, readerModel) {
         readerModel.onEvent(
             ReaderEvent.Init(
                 bookId = bookId,
@@ -106,19 +106,19 @@ public fun ReaderScreen(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             when {
-                state.isLoading -> ReaderLoadingView()
+                state.isLoading || state.bookId != bookId || state.filePath != filePath -> ReaderLoadingView()
                 state.errorMessage != null -> ReaderErrorView(
                     errorMessage = state.errorMessage ?: "Unknown error",
                     filePath = state.filePath,
                     onOpenExternal = onOpenExternal,
                     onBack = { readerModel.onEvent(ReaderEvent.OnNavigateBack) }
                 )
-                else -> ReaderMainLayout(
-                    state = state,
-                    controller = controller,
-                    readerModel = readerModel,
-                    availableFonts = availableFonts
-                )
+                else -> key(bookId, filePath, readerModel) {
+                    val controller = remember { EpubReaderController() }
+                    BindControllerEvents(controller, readerModel)
+                    BindControllerState(controller, readerModel, onProgressChange)
+                    ReaderMainLayout(state, controller, readerModel, availableFonts)
+                }
             }
         }
     }
@@ -156,14 +156,24 @@ private fun BindControllerState(
     val isReady by controller.isReady.collectAsStateWithLifecycle()
     val state by model.state.collectAsStateWithLifecycle()
 
+    val initialFraction = remember(controller) {
+        state.progressFraction.takeIf { state.currentCfi.isNullOrBlank() && it > 0f }
+    }
+    val currentProgressCallback by rememberUpdatedState(onProgressChange)
     LaunchedEffect(isReady) {
-        if (isReady && state.annotations.isNotEmpty()) {
-            state.annotations.forEach { controller.addAnnotation(it) }
-        }
+        if (isReady) initialFraction?.let(controller::goToFraction)
     }
 
-    LaunchedEffect(location) {
-        val cfi = location.cfi ?: ""
+    LaunchedEffect(isReady, state.annotations) {
+        if (isReady) state.annotations.forEach { controller.addAnnotation(it) }
+    }
+
+    LaunchedEffect(location, isReady) {
+        if (!isReady) return@LaunchedEffect
+        val cfi = location.cfi?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (initialFraction != null && location.progressFraction == 0f && state.currentCfi == null) {
+            return@LaunchedEffect
+        }
         model.onEvent(
             ReaderEvent.LocationUpdated(
                 cfi = cfi,
@@ -173,10 +183,8 @@ private fun BindControllerState(
                 totalSections = location.totalSections
             )
         )
-        if (location.progressFraction > 0f) {
-            model.onEvent(ReaderEvent.UpdateProgress(location.progressFraction))
-            onProgressChange?.invoke(location.progressFraction, cfi)
-        }
+        model.onEvent(ReaderEvent.UpdateProgress(location.progressFraction))
+        currentProgressCallback?.invoke(location.progressFraction, cfi)
     }
 
     LaunchedEffect(tocItems) {

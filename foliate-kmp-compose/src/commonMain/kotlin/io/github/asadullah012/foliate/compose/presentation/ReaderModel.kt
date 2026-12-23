@@ -7,7 +7,10 @@ import io.github.asadullah012.foliate.domain.InMemoryEpubReaderStorage
 import io.github.asadullah012.foliate.model.EpubAnnotation
 import io.github.asadullah012.foliate.model.EpubBookmark
 import io.github.asadullah012.foliate.model.EpubReaderConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -35,13 +38,14 @@ public open class ReaderModel(
     private val _effects = Channel<ReaderEffect>(Channel.BUFFERED)
     public val effects: Flow<ReaderEffect> = _effects.receiveAsFlow()
 
+    private var initialization: Job? = null
     private var brightnessDismissJob: Job? = null
     private var progressSaveJob: Job? = null
     private var progressCeilingJob: Job? = null
 
     public fun onEvent(event: ReaderEvent) {
         when (event) {
-            is ReaderEvent.Init -> viewModelScope.launch { handleInit(event) }
+            is ReaderEvent.Init -> beginSession(event)
             is ReaderEvent.OnNavigateBack -> viewModelScope.launch {
                 flushProgress()
                 _effects.send(ReaderEffect.OnNavigateBack)
@@ -79,30 +83,45 @@ public open class ReaderModel(
         }
     }
 
-    private suspend fun handleInit(event: ReaderEvent.Init) {
-        _state.update {
-            it.copy(
-                bookId = event.bookId,
-                filePath = event.filePath,
-                bookTitle = event.bookTitle,
-                isLoading = true,
-                errorMessage = null
-            )
+    private fun beginSession(event: ReaderEvent.Init) {
+        initialization?.cancel()
+        val previous = _state.value
+        val sameBook = previous.bookId == event.bookId && previous.filePath == event.filePath
+        brightnessDismissJob?.cancel()
+        _state.value = ReaderState(
+            bookId = event.bookId,
+            filePath = event.filePath,
+            bookTitle = event.bookTitle,
+            readerConfig = previous.readerConfig,
+            brightness = previous.brightness
+        )
+        initialization = viewModelScope.launch {
+            try {
+                restore(event, previous.takeIf { sameBook })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                onEvent(ReaderEvent.OnError("Could not load your reading data. Go back and try again."))
+            }
         }
+    }
 
+    private suspend fun restore(event: ReaderEvent.Init, previous: ReaderState?) {
         val bookmarks = storage.getBookmarks(event.bookId)
         val annotations = storage.getAnnotations(event.bookId)
-        val savedProgress = storage.getProgress(event.bookId)
+        val saved = storage.getProgress(event.bookId)
+        currentCoroutineContext().ensureActive()
 
-        val activeProgress = if (event.initialProgress > 0f) {
-            event.initialProgress
-        } else if (_state.value.progressFraction > 0f) {
-            _state.value.progressFraction
-        } else {
-            savedProgress?.fraction ?: 0f
+        // A CFI and its fallback fraction must come from the same publication and source.
+        val (activeCfi, fraction) = when {
+            !event.initialCfi.isNullOrBlank() || event.initialProgress > 0f ->
+                event.initialCfi?.takeIf { it.isNotBlank() } to event.initialProgress
+            previous != null && (!previous.currentCfi.isNullOrBlank() || previous.progressFraction > 0f) ->
+                previous.currentCfi to previous.progressFraction
+            else -> saved?.cfi?.takeIf { it.isNotBlank() } to (saved?.fraction ?: 0f)
         }
-
-        val activeCfi = event.initialCfi ?: _state.value.currentCfi ?: savedProgress?.cfi
+        val activeProgress = fraction.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
         val isBookmarked = activeCfi != null && bookmarks.any { it.cfi == activeCfi }
 
         _state.update {
