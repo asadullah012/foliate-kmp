@@ -299,7 +299,11 @@
             doc.addEventListener('selectionchange', () => handleSelectionChange(doc))
         }
 
+        let cancelCurrentGesture = null
+
         function attachGestures(target) {
+            // Install once per browsing context. Window and document see the same touch.
+            target = target?.defaultView ?? target
             if (!target) return
             if (target._foliateGesturesAttached) return
             target._foliateGesturesAttached = true
@@ -314,8 +318,22 @@
             let lastTouchY = 0
             let lastTapTimestamp = 0
 
+            let brightnessEligible = false
+            const cancelGesture = () => {
+                if (isVerticalSwipe) postToNative({ type: 'end_brightness' })
+                isVerticalSwipe = false
+                brightnessEligible = false
+                touchStartTime = 0
+                if (cancelCurrentGesture === cancelGesture) cancelCurrentGesture = null
+            }
+
             const onTouchStart = e => {
+                cancelCurrentGesture?.()
                 if (e.touches && e.touches.length === 1) {
+                    cancelCurrentGesture = cancelGesture
+                    const x = mapTapToHostViewport(win.document, e.touches[0].clientX)
+                    brightnessEligible = currentSettings.flow === 'paginated' &&
+                        x >= 0 && x < Math.min(28, window.innerWidth * 0.06)
                     touchStartX = e.touches[0].clientX
                     touchStartY = e.touches[0].clientY
                     lastTouchY = e.touches[0].clientY
@@ -331,12 +349,8 @@
                 const clientX = touch.clientX
                 const diffX = clientX - touchStartX
                 const diffY = clientY - touchStartY
-                const width = win.innerWidth || window.innerWidth
-                const height = win.innerHeight || window.innerHeight
-                const isLeftZone = touchStartX < width * 0.35
-
-                // Vertical swipe for brightness:
-                if (currentSettings.flow !== 'scrolled' || isLeftZone) {
+                const height = window.innerHeight
+                if (brightnessEligible && currentSettings.flow === 'paginated') {
                     if (!isVerticalSwipe && Math.abs(diffY) > 20 && Math.abs(diffY) > Math.abs(diffX) * 1.5) {
                         isVerticalSwipe = true
                     }
@@ -420,12 +434,10 @@
             }
 
             const onTouchEnd = e => {
-                if (isVerticalSwipe) {
-                    isVerticalSwipe = false
-                    postToNative({ type: 'end_brightness' })
-                    return
-                }
-
+                if (cancelCurrentGesture !== cancelGesture) return
+                if (isVerticalSwipe) return cancelGesture()
+                cancelCurrentGesture = null
+                brightnessEligible = false
                 if (!e.changedTouches || e.changedTouches.length !== 1) return
                 const touch = e.changedTouches[0]
                 const diffX = touch.clientX - touchStartX
@@ -471,6 +483,7 @@
 
             target.addEventListener('touchstart', onTouchStart, { passive: false, capture: true })
             target.addEventListener('touchmove', onTouchMove, { passive: false, capture: true })
+            target.addEventListener('touchcancel', cancelGesture, { capture: true })
             target.addEventListener('touchend', onTouchEnd, { passive: false, capture: true })
             target.addEventListener('click', onClick, { capture: true })
         }
@@ -609,6 +622,7 @@
             },
             setLayout(flow) {
                 console.log('[Foliate-HTML] setLayout called: ' + flow)
+                if (currentSettings.flow !== flow) cancelCurrentGesture?.()
                 currentSettings.flow = flow
                 if (view) {
                     view.setAttribute('flow', flow)
