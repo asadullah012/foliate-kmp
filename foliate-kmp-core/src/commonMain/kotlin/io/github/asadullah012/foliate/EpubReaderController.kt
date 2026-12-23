@@ -239,6 +239,13 @@ public class EpubReaderController {
      */
     internal fun onDetached() {
         _isReady.value = false
+        pendingCommands.clear()
+        _location.value = EpubReaderLocation()
+        _toc.value = emptyList()
+        _searchResults.value = emptyList()
+        _isSearching.value = false
+        _textSelection.value = null
+        _errorMessage.value = null
     }
 
     internal fun onError(message: String) {

@@ -50,6 +50,37 @@ class ReaderModelTest {
     }
 
     @Test
+    fun `opening a different book discards old location and stale search`() = runTest(testDispatcher) {
+        val storage = InMemoryEpubReaderStorage()
+        storage.saveProgress("B", 0.2f, "cfi-B")
+        val model = ReaderModel(storage, testClock)
+        model.onEvent(ReaderEvent.Init("A", "a.epub", initialCfi = "cfi-A", initialProgress = 0.45f))
+        advanceUntilIdle()
+        model.onEvent(ReaderEvent.SearchQueryChanged("old query"))
+        model.onEvent(ReaderEvent.Init("B", "b.epub", initialCfi = " "))
+        advanceUntilIdle()
+        assertEquals("cfi-B", model.state.value.currentCfi)
+        assertEquals(0.2f, model.state.value.progressFraction)
+        assertEquals("", model.state.value.searchQuery)
+    }
+
+    @Test
+    fun `a late load cannot replace a newer publication`() = runTest(testDispatcher) {
+        val storage = object : EpubReaderStorage by InMemoryEpubReaderStorage() {
+            override suspend fun getProgress(bookId: String): EpubProgress {
+                if (bookId == "A") kotlinx.coroutines.delay(100)
+                return EpubProgress(0.4f, bookId)
+            }
+        }
+        val model = ReaderModel(storage, testClock)
+        model.onEvent(ReaderEvent.Init("A", "a.epub"))
+        advanceTimeBy(1)
+        model.onEvent(ReaderEvent.Init("B", "b.epub"))
+        advanceUntilIdle()
+        assertEquals("B", model.state.value.currentCfi)
+    }
+
+    @Test
     fun `initial state has expected default values`() {
         val model = ReaderModel(InMemoryEpubReaderStorage(), testClock)
         val state = model.state.value

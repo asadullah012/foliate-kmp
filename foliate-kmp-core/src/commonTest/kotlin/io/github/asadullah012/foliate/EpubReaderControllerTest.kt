@@ -12,6 +12,21 @@ import kotlin.test.assertTrue
 class EpubReaderControllerTest {
 
     @Test
+    fun `detach clears the book and discards commands for the previous view`() {
+        val controller = EpubReaderController()
+        controller.onRelocate(EpubReaderLocation(cfi = "A", progressFraction = 0.45f))
+        controller.onError("A failed")
+        controller.nextPage()
+        controller.onDetached()
+        val commands = mutableListOf<String>()
+        controller.jsEvaluator = { commands.add(it) }
+        controller.onReady()
+        assertNull(controller.location.value.cfi)
+        assertNull(controller.errorMessage.value)
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test
     fun `initial state has default values`() {
         val controller = EpubReaderController()
 

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,11 +54,13 @@ public fun EpubReader(
             .fillMaxSize()
             .background(backgroundColor)
     ) {
-        PlatformEpubWebView(
-            bookPath = bookPath,
-            initialCfi = initialCfi,
-            controller = controller,
-            modifier = Modifier.fillMaxSize()
-        )
+        key(bookPath, controller) {
+            PlatformEpubWebView(
+                bookPath = bookPath,
+                initialCfi = initialCfi,
+                controller = controller,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
