@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -26,6 +27,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+/** Preserves the beta01 toolbar signature for hosts without read-aloud controls. */
+@Composable
+public fun ReaderTopBar(
+    bookTitle: String,
+    chapterTitle: String?,
+    isBookmarked: Boolean,
+    onBackClick: () -> Unit,
+    onSearchClick: () -> Unit,
+    onBookmarkClick: () -> Unit,
+    onTocClick: () -> Unit,
+    onAppearanceClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ReaderTopBar(
+        bookTitle, chapterTitle, isBookmarked, onBackClick, onSearchClick,
+        onBookmarkClick, onTocClick, onAppearanceClick, null, modifier
+    )
+}
 
 /**
  * Immersive top navigation bar for the EPUB reader.
@@ -40,6 +60,7 @@ public fun ReaderTopBar(
     onBookmarkClick: () -> Unit,
     onTocClick: () -> Unit,
     onAppearanceClick: () -> Unit,
+    onReadAloudClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -119,6 +140,19 @@ public fun ReaderTopBar(
                     contentDescription = "Table of contents",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (onReadAloudClick != null) {
+                IconButton(
+                    onClick = onReadAloudClick,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.RecordVoiceOver,
+                        contentDescription = "Read aloud",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             IconButton(

@@ -39,7 +39,7 @@ def check_package(repo, version):
 
     engine = Path("foliate-kmp-core/src/commonMain/composeResources/files/foliate")
     prefix = "composeResources/io.github.asadullah012.foliate.resources/files/foliate/"
-    files = {"index.html", "THIRD-PARTY-NOTICES.md"}
+    files = {"index.html", "tts.js", "THIRD-PARTY-NOTICES.md"}
     files.update(str(f.relative_to(engine)) for f in engine.rglob("*")
                  if f.is_file() and not f.name.startswith("."))
     for platform in ("android", "iosarm64", "iossimulatorarm64"):
