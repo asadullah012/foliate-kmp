@@ -7,7 +7,7 @@ on:
     inputs:
       version:
         description: 'Release version (e.g. 0.1.0-beta01)'
-        required: false
+        required: true
         type: string
 
 permissions:
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: macos-14
+    runs-on: macos-15
     environment: maven-central
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +29,11 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run tests and the ABI check
-        run: ./gradlew check
+      - name: Verify both platforms and staged artifacts
+        run: bash .github/scripts/verify.sh release
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
 
       - name: Publish to Maven Central
         run: |
@@ -39,20 +42,7 @@ jobs:
             echo "::error::SIGNING_IN_MEMORY_KEY is empty. Maven Central rejects an unsigned upload."
             exit 1
           fi
-          VERSION_ARG=""
-          if [ -n "${{ inputs.version }}" ]; then
-            VERSION_ARG="-PVERSION_NAME=${{ inputs.version }}"
-          elif [ -n "${{ github.event.release.tag_name }}" ]; then
-            TAG_VERSION="${{ github.event.release.tag_name }}"
-            TAG_VERSION="${TAG_VERSION#v}"
-            echo "Publishing release from release tag: $TAG_VERSION"
-            VERSION_ARG="-PVERSION_NAME=${TAG_VERSION}"
-          elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
-            TAG_VERSION="${GITHUB_REF#refs/tags/v}"
-            echo "Publishing release from tag ref: $TAG_VERSION"
-            VERSION_ARG="-PVERSION_NAME=${TAG_VERSION}"
-          fi
-          ./gradlew publishAndReleaseToMavenCentral --no-configuration-cache $VERSION_ARG
+          ./gradlew publishAndReleaseToMavenCentral --no-configuration-cache
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
